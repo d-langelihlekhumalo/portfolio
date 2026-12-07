@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { ReadinessEntry, TendersState, TrackedTender } from './types'
+import type { ConflictSettings, ReadinessEntry, TendersState, TrackedTender } from './types'
 
 /*
  * Tender shortlist, pipeline and readiness live in two places (same pattern as the roadmap):
@@ -16,7 +16,13 @@ import type { ReadinessEntry, TendersState, TrackedTender } from './types'
 const LOCAL_KEY = 'tenders-state-v1'
 const ENDPOINT = '/api/admin/tenders/state'
 
-const emptyState = (): TendersState => ({ version: 1, updatedAt: new Date(0).toISOString(), items: {}, readiness: {} })
+const emptyState = (): TendersState => ({
+  version: 1,
+  updatedAt: new Date(0).toISOString(),
+  items: {},
+  readiness: {},
+  conflict: { keywords: [], notes: '' },
+})
 const SAVE_DELAY_MS = 1000
 
 export type SyncMode = 'loading' | 'cloud' | 'local'
@@ -31,7 +37,12 @@ function isState(v: unknown): v is TendersState {
   )
 }
 
-const withDefaults = (s: TendersState): TendersState => ({ ...emptyState(), ...s, readiness: s.readiness ?? {} })
+const withDefaults = (s: TendersState): TendersState => ({
+  ...emptyState(),
+  ...s,
+  readiness: s.readiness ?? {},
+  conflict: { ...{ keywords: [] as string[], notes: '' }, ...s.conflict },
+})
 
 function readLocal(): TendersState | null {
   try {
@@ -162,5 +173,9 @@ export function useTendersState() {
     }))
   }, [])
 
-  return { state, mode, saveStatus, updateTracked, updateReadiness }
+  const updateConflict = useCallback((patch: Partial<ConflictSettings>) => {
+    touch((s) => ({ ...s, conflict: { ...s.conflict, ...patch } }))
+  }, [])
+
+  return { state, mode, saveStatus, updateTracked, updateReadiness, updateConflict }
 }

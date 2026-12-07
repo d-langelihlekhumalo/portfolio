@@ -25,7 +25,7 @@ import { useSalaryProfile } from './salary/useSalaryProfile'
 import { payslip, projectYear } from './salary/employer'
 import { TAX_YEARS } from './salary/taxTables'
 import { useTendersState } from './tenders/useTendersState'
-import { listCategories } from './tenders/api'
+import { readSummary } from './tenders/store'
 import { ACTIVE_STAGES, STAGES } from './tenders/data'
 import { daysUntil } from './tenders/normalise'
 
@@ -66,26 +66,6 @@ function useDrafts() {
     }
   }, [])
   return { drafts, error }
-}
-
-/** Open Software & IT tenders right now — one cheap call to the categories endpoint. */
-function useOpenTechCount() {
-  const [count, setCount] = useState<number | null>(null)
-  const [state, setState] = useState<'loading' | 'ok' | 'no-key' | 'error'>('loading')
-  useEffect(() => {
-    let cancelled = false
-    listCategories()
-      .then((cats) => {
-        if (cancelled) return
-        setCount(cats.find((c) => c.slug === 'software-it')?.open ?? null)
-        setState('ok')
-      })
-      .catch((e: { code?: string }) => !cancelled && setState(e.code === 'not_configured' ? 'no-key' : 'error'))
-    return () => {
-      cancelled = true
-    }
-  }, [])
-  return { count, state }
 }
 
 function SyncPill({ mode }: { mode: 'loading' | 'cloud' | 'local' }) {
@@ -260,7 +240,7 @@ function AdminDashboard() {
 
   // ── Tenders
   const tenders = useTendersState()
-  const techOpen = useOpenTechCount()
+  const feed = useMemo(() => readSummary(), [])
   const pipeline = Object.values(tenders.state.items).filter((t) => ACTIVE_STAGES.includes(t.stage))
   const closingSoon = [...pipeline]
     .filter((t) => (daysUntil(t.snapshot.closingAt) ?? -1) >= 0)
@@ -419,12 +399,15 @@ function AdminDashboard() {
         >
           <dl className="grid grid-cols-2 gap-x-6 text-sm">
             <div>
-              <dt className="text-xs text-text-secondary">Open Software &amp; IT tenders</dt>
+              <dt className="text-xs text-text-secondary">Open tech tenders</dt>
               <dd className="mt-0.5 text-lg font-bold tabular-nums text-text">
-                {techOpen.state === 'ok' ? (techOpen.count ?? '–') : techOpen.state === 'loading' ? '…' : '–'}
+                {feed ? feed.openTech.toLocaleString('en-ZA') : '–'}
               </dd>
-              {techOpen.state === 'no-key' && <dd className="text-xs text-text-secondary">Add your GovPosts key</dd>}
-              {techOpen.state === 'error' && <dd className="text-xs text-text-secondary">Couldn’t load</dd>}
+              <dd className="text-xs text-text-secondary">
+                {feed
+                  ? `of ${feed.total.toLocaleString('en-ZA')} open · synced ${feed.syncedAt ? new Date(feed.syncedAt).toLocaleDateString('en-ZA', { day: 'numeric', month: 'short' }) : '—'}`
+                  : 'Run the first sync'}
+              </dd>
             </div>
             <div>
               <dt className="text-xs text-text-secondary">In your pipeline</dt>

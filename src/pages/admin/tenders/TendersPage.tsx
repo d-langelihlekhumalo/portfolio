@@ -1,38 +1,17 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { NavLink, useParams, useSearchParams } from 'react-router-dom'
-import { Cloud, ExternalLink, HardDrive, KeyRound, Search, Star } from 'lucide-react'
+import { Cloud, ExternalLink, HardDrive, KeyRound, RefreshCw, Search, ShieldAlert, Star } from 'lucide-react'
 import { cn } from '@/utils/cn'
 import { AdminNav } from '../AdminNav'
-import { SelectField, focusRing, inputClass } from '../salary/ui'
-import { ApiError, DEFAULT_ATTRIBUTION, listTenders, searchBuyers, type BuyerHit } from './api'
-import {
-  ACTIVE_STAGES,
-  BID_CHECKS,
-  CATEGORIES,
-  PROVINCES,
-  READINESS,
-  STAGES,
-  STATUSES,
-  TECH_FILTERS,
-  TECH_SEARCHES,
-  categoryLabel,
-  provinceLabel,
-} from './data'
+import { SelectField, Toggle, focusRing, inputClass } from '../salary/ui'
+import { DEFAULT_ATTRIBUTION } from './api'
+import { ACTIVE_STAGES, BID_CHECKS, PROVINCES, READINESS, STAGES, categoryLabel, provinceLabel } from './data'
 import { daysUntil } from './normalise'
+import { conflictHits, matchesQuery, techHits } from './ocds'
+import { useDataset } from './useDataset'
 import { ClosingBadge, TenderDrawer } from './TenderDrawer'
 import { useTendersState } from './useTendersState'
-import type { Filters, Tender, TrackedTender } from './types'
-
-const FILTERS_KEY = 'tenders-filters-v1'
-
-function loadFilters(): Filters {
-  try {
-    const raw = window.localStorage.getItem(FILTERS_KEY)
-    return raw ? { ...TECH_FILTERS, ...(JSON.parse(raw) as Partial<Filters>) } : TECH_FILTERS
-  } catch {
-    return TECH_FILTERS
-  }
-}
+import type { ConflictSettings, Tender, TrackedTender } from './types'
 
 type Track = (ocid: string, fn: (t: TrackedTender | undefined) => TrackedTender | null) => void
 
@@ -65,29 +44,96 @@ function SetupCard() {
           >
             govposts.co.za/developers
           </a>{' '}
-          (free, approved by hand, shown once).
+          (free, approved by hand).
         </li>
         <li>
           In Cloudflare: Pages → this project → Settings → Variables and Secrets → add{' '}
-          <code className="font-mono">GOVPOSTS_API_KEY</code> as a <em>Secret</em> for Production.
+          <code className="font-mono">GOVPOSTS_API_KEY</code> as a <em>Secret</em>, then redeploy.
         </li>
-        <li>Redeploy (or wait for the next deploy), then reload this page.</li>
       </ol>
       <p className="mt-3 text-xs text-text-secondary">
-        The key stays on Cloudflare: this page calls your own Access-protected proxy, which adds the key server-side.
+        Until then, use the National Treasury feed — same underlying data, no key.
       </p>
     </div>
+  )
+}
+
+interface LocalFilters {
+  q: string
+  techOnly: boolean
+  openOnly: boolean
+  category: string
+  province: string
+  closingWithin: string
+  buyer: string
+  conflicts: 'show' | 'hide' | 'only'
+}
+
+const DEFAULT_LOCAL: LocalFilters = {
+  q: '',
+  techOnly: true,
+  openOnly: true,
+  category: '',
+  province: '',
+  closingWithin: 'any',
+  buyer: '',
+  conflicts: 'show',
+}
+const LOCAL_FILTERS_KEY = 'tenders-local-filters-v1'
+
+function loadLocalFilters(): LocalFilters {
+  try {
+    const raw = window.localStorage.getItem(LOCAL_FILTERS_KEY)
+    return raw ? { ...DEFAULT_LOCAL, ...(JSON.parse(raw) as Partial<LocalFilters>) } : DEFAULT_LOCAL
+  } catch {
+    return DEFAULT_LOCAL
+  }
+}
+
+const QUICK: { label: string; q: string }[] = [
+  { label: 'Website', q: 'website' },
+  { label: 'Software', q: 'software' },
+  { label: 'System', q: 'system' },
+  { label: 'App', q: 'app' },
+  { label: 'Cloud / hosting', q: 'cloud' },
+  { label: 'Microsoft', q: 'microsoft' },
+  { label: 'Data', q: 'data' },
+  { label: 'ICT', q: 'ict' },
+  { label: 'Support', q: 'support' },
+  { label: 'Training', q: 'training' },
+]
+
+function relative(iso: string | null) {
+  if (!iso) return 'never'
+  const mins = Math.round((Date.now() - Date.parse(iso)) / 60000)
+  if (mins < 2) return 'just now'
+  if (mins < 60) return `${mins} min ago`
+  const h = Math.round(mins / 60)
+  return h < 48 ? `${h} h ago` : `${Math.round(h / 24)} days ago`
+}
+
+function ConflictBadge({ hits }: { hits: string[] }) {
+  if (!hits.length) return null
+  return (
+    <span
+      title={`Mentions: ${hits.join(', ')}`}
+      className="inline-flex items-center gap-1 whitespace-nowrap rounded-full border border-primary/60 px-2 py-0.5 text-[11px] text-primary"
+    >
+      <ShieldAlert aria-hidden="true" className="h-3 w-3" /> Check contract
+    </span>
   )
 }
 
 function TenderRow({
   t,
   tracked,
+  conflicts,
   onOpen,
   onToggle,
 }: {
   t: Tender
   tracked?: TrackedTender
+  conflicts: string[]
   onOpen: () => void
   onToggle: () => void
 }) {
@@ -110,163 +156,81 @@ function TenderRow({
       <button type="button" onClick={onOpen} className={cn('group min-w-0 flex-1 rounded text-left', focusRing)}>
         <span className="block text-sm font-semibold leading-snug text-text group-hover:text-primary">{t.title}</span>
         <span className="mt-0.5 block text-xs text-text-secondary">
-          {[t.buyer, provinceLabel(t.province), categoryLabel(t.category)].filter(Boolean).join(' · ')}
+          {[t.buyer, provinceLabel(t.province), t.reference].filter(Boolean).join(' · ')}
         </span>
       </button>
-      <ClosingBadge iso={t.closingAt} status={t.status} />
+      <span className="flex shrink-0 flex-col items-end gap-1">
+        <ClosingBadge iso={t.closingAt} status={t.status} />
+        <ConflictBadge hits={conflicts} />
+      </span>
     </li>
   )
 }
 
-function BuyerPicker({ value, name, onPick }: { value: string; name: string; onPick: (b: BuyerHit | null) => void }) {
-  const [q, setQ] = useState('')
-  const [hits, setHits] = useState<BuyerHit[]>([])
-  const timer = useRef<number | null>(null)
-  useEffect(() => {
-    if (timer.current) window.clearTimeout(timer.current)
-    if (q.trim().length < 3) {
-      setHits([])
-      return
-    }
-    timer.current = window.setTimeout(() => {
-      searchBuyers(q.trim())
-        .then(setHits)
-        .catch(() => setHits([]))
-    }, 400)
-  }, [q])
-
-  if (value) {
-    return (
-      <div>
-        <span className="block text-xs font-medium text-text-secondary">Buyer</span>
-        <div className="mt-1 flex items-center justify-between gap-2 rounded-lg border border-border px-3 py-2 text-sm">
-          <span className="truncate text-text">{name || value}</span>
-          <button
-            type="button"
-            onClick={() => onPick(null)}
-            className={cn('shrink-0 rounded text-xs text-primary', focusRing)}
-          >
-            Clear
-          </button>
-        </div>
-      </div>
-    )
-  }
-  return (
-    <div className="relative">
-      <label className="block">
-        <span className="block text-xs font-medium text-text-secondary">Buyer</span>
-        <input
-          className={cn(inputClass, 'mt-1')}
-          value={q}
-          onChange={(e) => setQ(e.target.value)}
-          placeholder="e.g. SARS, Health"
-          aria-autocomplete="list"
-        />
-      </label>
-      {hits.length > 0 && (
-        <ul className="absolute z-20 mt-1 max-h-60 w-full overflow-auto rounded-lg border border-border bg-background shadow-lg">
-          {hits.map((b) => (
-            <li key={b.id}>
-              <button
-                type="button"
-                onClick={() => {
-                  onPick(b)
-                  setQ('')
-                  setHits([])
-                }}
-                className={cn(
-                  'flex w-full justify-between gap-3 px-3 py-2 text-left text-sm hover:bg-text/5',
-                  focusRing,
-                )}
-              >
-                <span className="text-text">{b.name}</span>
-                {b.open !== undefined && <span className="shrink-0 text-xs text-text-secondary">{b.open} open</span>}
-              </button>
-            </li>
-          ))}
-        </ul>
-      )}
-    </div>
-  )
-}
+const PAGE = 60
 
 function FindView({
   tracked,
+  conflictKeywords,
   onTrack,
   onOpen,
-  onResults,
+  data,
 }: {
   tracked: Record<string, TrackedTender>
+  conflictKeywords: string[]
   onTrack: Track
   onOpen: (ocid: string) => void
-  onResults: (t: Tender[]) => void
+  data: ReturnType<typeof useDataset>
 }) {
-  const [filters, setFilters] = useState<Filters>(loadFilters)
-  const [draftQ, setDraftQ] = useState(filters.q)
-  const [tenders, setTenders] = useState<Tender[]>([])
-  const [cursor, setCursor] = useState<string | null>(null)
-  const [attribution, setAttribution] = useState(DEFAULT_ATTRIBUTION)
-  const [error, setError] = useState<ApiError | null>(null)
-  const [loading, setLoading] = useState(false)
-  const [sort, setSort] = useState<'newest' | 'closing'>('closing')
-  const key = JSON.stringify({ ...filters, buyerName: undefined })
+  const [filters, setFilters] = useState<LocalFilters>(loadLocalFilters)
+  const [shown, setShown] = useState(PAGE)
+  const [sort, setSort] = useState<'closing' | 'newest'>('closing')
+  const [filtersOpen, setFiltersOpen] = useState(false)
+  const { dataset, loaded, progress, syncing, error, sync, stop, source, setSource, windowDays, setWindowDays } = data
 
   useEffect(() => {
     try {
-      window.localStorage.setItem(FILTERS_KEY, JSON.stringify(filters))
+      window.localStorage.setItem(LOCAL_FILTERS_KEY, JSON.stringify(filters))
     } catch {
       /* not critical */
     }
-    let cancelled = false
-    setLoading(true)
-    setError(null)
-    listTenders(filters)
-      .then((r) => {
-        if (cancelled) return
-        setTenders(r.tenders)
-        setCursor(r.nextCursor)
-        setAttribution(r.attribution)
-      })
-      .catch((e: ApiError) => {
-        if (cancelled) return
-        setTenders([])
-        setCursor(null)
-        setError(e)
-      })
-      .finally(() => !cancelled && setLoading(false))
-    return () => {
-      cancelled = true
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key])
+    setShown(PAGE)
+  }, [filters])
 
-  useEffect(() => onResults(tenders), [tenders, onResults])
+  const set = (patch: Partial<LocalFilters>) => setFilters((f) => ({ ...f, ...patch }))
 
-  const loadMore = async () => {
-    if (!cursor) return
-    setLoading(true)
-    try {
-      const r = await listTenders(filters, cursor)
-      setTenders((prev) => [...prev, ...r.tenders.filter((t) => !prev.some((p) => p.ocid === t.ocid))])
-      setCursor(r.nextCursor)
-    } catch (e) {
-      setError(e as ApiError)
-    } finally {
-      setLoading(false)
-    }
-  }
+  // Pre-compute per-tender flags once per dataset/keywords change.
+  const enriched = useMemo(
+    () => dataset.tenders.map((t) => ({ t, tech: techHits(t), conflicts: conflictHits(t, conflictKeywords) })),
+    [dataset.tenders, conflictKeywords],
+  )
+  const categories = useMemo(
+    () => [...new Set(dataset.tenders.map((t) => t.category).filter((c): c is string => !!c))].sort(),
+    [dataset.tenders],
+  )
 
-  const sorted = useMemo(() => {
-    if (sort === 'newest') return tenders
-    return [...tenders].sort((a, b) => (daysUntil(a.closingAt) ?? 9999) - (daysUntil(b.closingAt) ?? 9999))
-  }, [tenders, sort])
+  const results = useMemo(() => {
+    const now = Date.now()
+    const limit = filters.closingWithin === 'any' ? null : now + Number(filters.closingWithin) * 86_400_000
+    const buyer = filters.buyer.trim().toLowerCase()
+    const list = enriched.filter(({ t, tech, conflicts }) => {
+      if (filters.openOnly && (t.status !== 'open' || (t.closingAt && Date.parse(t.closingAt) < now))) return false
+      if (filters.techOnly && tech.length === 0) return false
+      if (filters.category && t.category !== filters.category) return false
+      if (filters.province && t.province !== filters.province) return false
+      if (limit && (!t.closingAt || Date.parse(t.closingAt) > limit)) return false
+      if (buyer && !(t.buyer ?? '').toLowerCase().includes(buyer)) return false
+      if (filters.conflicts === 'hide' && conflicts.length) return false
+      if (filters.conflicts === 'only' && !conflicts.length) return false
+      return matchesQuery(t, filters.q)
+    })
+    const closing = (x: Tender) => (x.closingAt ? Date.parse(x.closingAt) : Number.MAX_SAFE_INTEGER)
+    const published = (x: Tender) => (x.publishedAt ? Date.parse(x.publishedAt) : 0)
+    return list.sort((a, b) => (sort === 'closing' ? closing(a.t) - closing(b.t) : published(b.t) - published(a.t)))
+  }, [enriched, filters, sort])
 
-  const set = (patch: Partial<Filters>) => setFilters((f) => ({ ...f, ...patch }))
-  const submit = (e: FormEvent) => {
-    e.preventDefault()
-    set({ q: draftQ })
-  }
+  const conflictCount = results.filter((r) => r.conflicts.length).length
+
   const toggle = (t: Tender) =>
     onTrack(t.ocid, (cur) =>
       cur
@@ -277,122 +241,250 @@ function FindView({
             stage: 'watching',
             notes: '',
             checks: {},
+            conflict: 'unchecked',
             addedAt: new Date().toISOString(),
             updatedAt: new Date().toISOString(),
           },
     )
 
-  // Without a key there's nothing to filter yet — show the setup steps on their own.
-  if (error?.code === 'not_configured') return <SetupCard />
+  const empty = loaded && dataset.tenders.length === 0
 
   return (
-    <div className="grid gap-8 lg:grid-cols-[18rem_1fr]">
-      <aside className="space-y-5">
-        <div>
-          <p className="mb-2 text-xs font-medium text-text-secondary">Tech searches</p>
-          <div className="flex flex-wrap gap-1.5">
-            {TECH_SEARCHES.map((s) => {
-              const active =
-                filters.q === (s.filters.q ?? filters.q) &&
-                filters.category === (s.filters.category ?? filters.category)
-              return (
-                <button
-                  key={s.label}
-                  type="button"
-                  aria-pressed={active}
-                  onClick={() => {
-                    setDraftQ(s.filters.q ?? '')
-                    set({ ...s.filters, status: 'open' })
-                  }}
-                  className={cn(
-                    'rounded-full border px-3 py-1 text-xs',
-                    active
-                      ? 'border-primary text-primary'
-                      : 'border-border text-text hover:border-primary hover:text-primary',
-                    focusRing,
-                  )}
-                >
-                  {s.label}
-                </button>
-              )
-            })}
-          </div>
+    <div className="space-y-6">
+      {/* Data status / sync */}
+      <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-border px-4 py-3">
+        <div className="min-w-0 text-sm">
+          <p className="font-medium text-text">
+            {dataset.tenders.length.toLocaleString('en-ZA')} tenders in your copy
+            <span className="font-normal text-text-secondary"> · synced {relative(dataset.lastSyncAt)}</span>
+          </p>
+          <p className="text-xs text-text-secondary">
+            {source === 'etenders'
+              ? `National Treasury eTenders feed, releases from the last ${windowDays} days`
+              : 'GovPosts (National Treasury eTenders data)'}
+          </p>
         </div>
-        <form onSubmit={submit} className="space-y-4" role="search">
-          <label className="block">
-            <span className="block text-xs font-medium text-text-secondary">Keywords</span>
-            <span className="relative mt-1 block">
-              <input
-                type="search"
-                className={cn(inputClass, 'pr-9')}
-                value={draftQ}
-                onChange={(e) => setDraftQ(e.target.value)}
-                placeholder="All words must match"
+        <div className="flex flex-wrap items-end gap-3">
+          <div className="w-48">
+            <SelectField
+              label="Source"
+              value={source}
+              onChange={(v) => setSource(v)}
+              options={[
+                { value: 'etenders', label: 'National Treasury' },
+                { value: 'govposts', label: 'GovPosts (key)' },
+              ]}
+            />
+          </div>
+          {source === 'etenders' && (
+            <div className="w-32">
+              <SelectField
+                label="Window"
+                value={windowDays}
+                onChange={(v) => setWindowDays(Number(v))}
+                options={[
+                  { value: 14, label: '14 days' },
+                  { value: 30, label: '30 days' },
+                  { value: 60, label: '60 days' },
+                ]}
               />
-              <button
-                type="submit"
-                aria-label="Search"
-                className={cn(
-                  'absolute right-2 top-1/2 -translate-y-1/2 rounded p-0.5 text-text-secondary hover:text-primary',
-                  focusRing,
-                )}
-              >
-                <Search aria-hidden="true" className="h-4 w-4" />
-              </button>
-            </span>
-          </label>
-        </form>
-        <SelectField
-          label="Category"
-          value={filters.category}
-          onChange={(v) => set({ category: v })}
-          options={[{ value: '', label: 'Any category' }, ...CATEGORIES]}
-        />
-        <SelectField
-          label="Province"
-          value={filters.province}
-          onChange={(v) => set({ province: v })}
-          options={[{ value: '', label: 'Anywhere' }, ...PROVINCES]}
-        />
-        <SelectField label="Status" value={filters.status} onChange={(v) => set({ status: v })} options={STATUSES} />
-        <SelectField
-          label="Closing"
-          value={filters.closingWithin}
-          onChange={(v) => set({ closingWithin: v })}
-          options={[
-            { value: 'any', label: 'Any time' },
-            { value: '7', label: 'Within 7 days' },
-            { value: '14', label: 'Within 14 days' },
-            { value: '30', label: 'Within 30 days' },
-          ]}
-        />
-        <BuyerPicker
-          value={filters.buyer}
-          name={filters.buyerName}
-          onPick={(b) => set({ buyer: b?.id ?? '', buyerName: b?.name ?? '' })}
-        />
-        <button
-          type="button"
-          onClick={() => {
-            setDraftQ('')
-            setFilters(TECH_FILTERS)
-          }}
-          className={cn('rounded text-xs text-text-secondary hover:text-primary', focusRing)}
-        >
-          Reset to tech defaults
-        </button>
-      </aside>
+            </div>
+          )}
+          {syncing ? (
+            <button
+              type="button"
+              onClick={stop}
+              className={cn(
+                'rounded-lg border border-border px-3 py-2 text-sm text-text hover:border-primary',
+                focusRing,
+              )}
+            >
+              Stop
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => void sync()}
+              className={cn(
+                'inline-flex items-center gap-1.5 rounded-lg bg-primary px-3 py-2 text-sm font-semibold text-on-primary hover:opacity-90',
+                focusRing,
+              )}
+            >
+              <RefreshCw aria-hidden="true" className="h-4 w-4" />{' '}
+              {dataset.tenders.length ? 'Sync now' : 'Start first sync'}
+            </button>
+          )}
+        </div>
+        {progress && (
+          <div className="w-full" aria-live="polite">
+            {progress.daysTotal > 0 && (
+              <div className="h-1.5 overflow-hidden rounded-full bg-text/10">
+                <div
+                  className="h-full rounded-full bg-primary transition-[width]"
+                  style={{ width: `${Math.max(3, (progress.daysDone / progress.daysTotal) * 100)}%` }}
+                />
+              </div>
+            )}
+            <p className="mt-1.5 text-xs text-text-secondary">
+              {syncing ? 'Syncing' : 'Done'}
+              {progress.daysTotal > 0 ? ` — ${progress.daysDone} of ${progress.daysTotal} days` : ''} ·{' '}
+              {progress.releases.toLocaleString('en-ZA')} releases
+              {progress.skipped
+                ? ` · ${progress.skipped} broken release${progress.skipped === 1 ? '' : 's'} skipped`
+                : ''}
+              {progress.failedDays.length
+                ? ` · ${progress.failedDays.length} day(s) timed out, will retry next sync`
+                : ''}
+              {syncing && source === 'etenders'
+                ? '. The government feed is slow — you can keep browsing while it runs.'
+                : ''}
+            </p>
+          </div>
+        )}
+        {error && <p className="w-full text-xs text-primary">{error.message}</p>}
+      </div>
 
-      <section aria-label="Results" className="min-w-0">
-        {
-          <>
+      {error?.code === 'not_configured' && <SetupCard />}
+
+      {empty && !syncing ? (
+        <div className="rounded-xl border border-dashed border-border p-8 text-sm text-text-secondary">
+          <p className="font-semibold text-text">No tenders yet</p>
+          <p className="mt-2">
+            Start the first sync to pull the last {windowDays} days of tenders from National Treasury into this browser.
+            The government feed is slow, so the first sync can take several minutes; after that, search is instant and
+            refreshes only fetch what&apos;s new.
+          </p>
+        </div>
+      ) : (
+        <div className="grid gap-8 lg:grid-cols-[17rem_1fr]">
+          <aside className="space-y-5">
+            <label className="block">
+              <span className="block text-xs font-medium text-text-secondary">Search</span>
+              <span className="relative mt-1 block">
+                <Search
+                  aria-hidden="true"
+                  className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-text-secondary"
+                />
+                <input
+                  type="search"
+                  className={cn(inputClass, 'pl-9')}
+                  value={filters.q}
+                  onChange={(e) => set({ q: e.target.value })}
+                  placeholder="Words in title, description, buyer"
+                />
+              </span>
+            </label>
+            <button
+              type="button"
+              onClick={() => setFiltersOpen((o) => !o)}
+              aria-expanded={filtersOpen}
+              aria-controls="tender-filters"
+              className={cn('rounded text-sm font-medium text-primary lg:hidden', focusRing)}
+            >
+              {filtersOpen ? 'Hide filters' : 'Filters'}
+            </button>
+            <div id="tender-filters" className={cn('space-y-5', filtersOpen ? 'block' : 'hidden lg:block')}>
+              <div className="flex flex-wrap gap-1.5">
+                {QUICK.map((qk) => (
+                  <button
+                    key={qk.label}
+                    type="button"
+                    aria-pressed={filters.q === qk.q}
+                    onClick={() => set({ q: filters.q === qk.q ? '' : qk.q })}
+                    className={cn(
+                      'rounded-full border px-2.5 py-0.5 text-xs',
+                      filters.q === qk.q
+                        ? 'border-primary text-primary'
+                        : 'border-border text-text hover:border-primary hover:text-primary',
+                      focusRing,
+                    )}
+                  >
+                    {qk.label}
+                  </button>
+                ))}
+              </div>
+              <div className="space-y-2">
+                <Toggle
+                  label="Tech work only"
+                  checked={filters.techOnly}
+                  onChange={(b) => set({ techOnly: b })}
+                  hint="Detected from the wording"
+                />
+                <Toggle label="Open only" checked={filters.openOnly} onChange={(b) => set({ openOnly: b })} />
+              </div>
+              <SelectField
+                label="Contract check"
+                value={filters.conflicts}
+                onChange={(v) => set({ conflicts: v })}
+                options={[
+                  { value: 'show', label: 'Show all' },
+                  { value: 'hide', label: 'Hide possible conflicts' },
+                  { value: 'only', label: 'Only possible conflicts' },
+                ]}
+              />
+              {conflictKeywords.length === 0 && (
+                <p className="-mt-3 text-[11px] text-text-secondary">
+                  Add words from your contract on the{' '}
+                  <NavLink to="/admin/tenders/readiness" className={cn('rounded text-primary', focusRing)}>
+                    Readiness
+                  </NavLink>{' '}
+                  tab to flag overlaps.
+                </p>
+              )}
+              {categories.length > 0 && (
+                <SelectField
+                  label="Category"
+                  value={filters.category}
+                  onChange={(v) => set({ category: v })}
+                  options={[
+                    { value: '', label: 'Any category' },
+                    ...categories.map((c) => ({ value: c, label: categoryLabel(c) ?? c })),
+                  ]}
+                />
+              )}
+              <SelectField
+                label="Province"
+                value={filters.province}
+                onChange={(v) => set({ province: v })}
+                options={[{ value: '', label: 'Anywhere' }, ...PROVINCES]}
+              />
+              <SelectField
+                label="Closing"
+                value={filters.closingWithin}
+                onChange={(v) => set({ closingWithin: v })}
+                options={[
+                  { value: 'any', label: 'Any time' },
+                  { value: '7', label: 'Within 7 days' },
+                  { value: '14', label: 'Within 14 days' },
+                  { value: '30', label: 'Within 30 days' },
+                ]}
+              />
+              <label className="block">
+                <span className="block text-xs font-medium text-text-secondary">Buyer contains</span>
+                <input
+                  className={cn(inputClass, 'mt-1')}
+                  value={filters.buyer}
+                  onChange={(e) => set({ buyer: e.target.value })}
+                  placeholder="e.g. Health, SARS"
+                />
+              </label>
+              <button
+                type="button"
+                onClick={() => setFilters(DEFAULT_LOCAL)}
+                className={cn('rounded text-xs text-text-secondary hover:text-primary', focusRing)}
+              >
+                Reset filters
+              </button>
+            </div>
+          </aside>
+
+          <section aria-label="Results" className="min-w-0">
             <div className="flex flex-wrap items-end justify-between gap-3 border-b border-border pb-3">
               <p className="text-sm text-text-secondary" aria-live="polite">
-                {loading && !tenders.length
-                  ? 'Searching…'
-                  : error
-                    ? error.message + (error.retryAfter ? ` Try again in ${error.retryAfter}s.` : '')
-                    : `${tenders.length}${cursor ? '+' : ''} tender${tenders.length === 1 ? '' : 's'}`}
+                {results.length.toLocaleString('en-ZA')} tender{results.length === 1 ? '' : 's'}
+                {conflictKeywords.length > 0 && conflictCount > 0
+                  ? ` · ${conflictCount} to check against your contract`
+                  : ''}
               </p>
               <div className="w-44">
                 <SelectField
@@ -406,50 +498,48 @@ function FindView({
                 />
               </div>
             </div>
-            {!loading && !error && tenders.length === 0 && (
+            {loaded && results.length === 0 && (
               <p className="py-8 text-sm text-text-secondary">
-                No tenders match. Try fewer keywords or another category.
+                Nothing matches.
+                {filters.techOnly
+                  ? ' Try switching off “Tech work only” — the detection reads the wording and can miss things.'
+                  : ''}
               </p>
             )}
             <ul className="divide-y divide-border">
-              {sorted.map((t) => (
+              {results.slice(0, shown).map(({ t, conflicts }) => (
                 <TenderRow
                   key={t.ocid}
                   t={t}
                   tracked={tracked[t.ocid]}
+                  conflicts={conflicts}
                   onOpen={() => onOpen(t.ocid)}
                   onToggle={() => toggle(t)}
                 />
               ))}
             </ul>
-            {cursor && (
+            {results.length > shown && (
               <button
                 type="button"
-                onClick={loadMore}
-                disabled={loading}
+                onClick={() => setShown((n) => n + PAGE)}
                 className={cn(
-                  'mt-4 rounded-lg border border-border px-4 py-2 text-sm text-text hover:border-primary disabled:opacity-50',
+                  'mt-4 rounded-lg border border-border px-4 py-2 text-sm text-text hover:border-primary',
                   focusRing,
                 )}
               >
-                {loading ? 'Loading…' : 'Load more'}
+                Show more ({(results.length - shown).toLocaleString('en-ZA')} left)
               </button>
             )}
             <p className="mt-6 text-[11px] text-text-secondary">
-              <a
-                href="https://govposts.co.za"
-                target="_blank"
-                rel="noreferrer"
-                className={cn('rounded hover:text-primary', focusRing)}
-              >
-                {attribution}
-              </a>
-              . Covers National Treasury eTenders; most municipalities and state-owned entities publish elsewhere.
-              Updated every 6 hours.
+              {source === 'govposts'
+                ? `${DEFAULT_ATTRIBUTION}. `
+                : 'Data: National Treasury eTender Publication Portal (OCDS, public domain). '}
+              Covers national and provincial government; most municipalities and state-owned entities publish elsewhere.
+              Always bid from the official documents.
             </p>
-          </>
-        }
-      </section>
+          </section>
+        </div>
+      )}
     </div>
   )
 }
@@ -489,6 +579,13 @@ function PipelineView({ items, onOpen }: { items: TrackedTender[]; onOpen: (ocid
           <span className="mt-2 flex items-center justify-between gap-2">
             <ClosingBadge iso={t.snapshot.closingAt} />
             <span className="text-[11px] tabular-nums text-text-secondary">
+              {t.conflict === 'possible'
+                ? 'Conflict · '
+                : t.conflict === 'ask'
+                  ? 'Ask employer · '
+                  : t.conflict === 'clear'
+                    ? 'Contract clear · '
+                    : ''}
               Go/no-go {checks}/{BID_CHECKS.length}
             </span>
           </span>
@@ -548,17 +645,91 @@ function PipelineView({ items, onOpen }: { items: TrackedTender[]; onOpen: (ocid
   )
 }
 
+function ContractCard({
+  conflict,
+  update,
+}: {
+  conflict: ConflictSettings
+  update: (p: Partial<ConflictSettings>) => void
+}) {
+  const [draft, setDraft] = useState(conflict.keywords.join(', '))
+  useEffect(() => setDraft(conflict.keywords.join(', ')), [conflict.keywords])
+  const commit = () =>
+    update({
+      keywords: [
+        ...new Set(
+          draft
+            .split(/[,\n]/)
+            .map((k) => k.trim())
+            .filter((k) => k.length > 1),
+        ),
+      ],
+    })
+  return (
+    <section aria-labelledby="contract-card" className="rounded-xl border border-border p-5">
+      <h2 id="contract-card" className="flex items-center gap-2 text-sm font-semibold text-text">
+        <ShieldAlert aria-hidden="true" className="h-4 w-4 text-primary" /> Your employment contract
+      </h2>
+      <p className="mt-1 text-sm text-text-secondary">
+        Read the outside-work, conflict-of-interest and restraint clauses, then note them here. Tenders that mention any
+        of your words get a “Check contract” flag on the Find tab. Saved privately with your pipeline — never in the
+        site’s code.
+      </p>
+      <label className="mt-4 block">
+        <span className="block text-xs font-medium text-text-secondary">
+          Words that suggest overlap with your employer’s work
+        </span>
+        <textarea
+          rows={2}
+          value={draft}
+          onChange={(e) => setDraft(e.target.value)}
+          onBlur={commit}
+          placeholder="Comma-separated: their products, platforms, service lines, key clients…"
+          className={cn(inputClass, 'mt-1 resize-y')}
+        />
+      </label>
+      {conflict.keywords.length > 0 && (
+        <div className="mt-2 flex flex-wrap gap-1.5" aria-label="Contract keywords">
+          {conflict.keywords.map((k) => (
+            <span key={k} className="rounded-full border border-border px-2 py-0.5 text-[11px] text-text-secondary">
+              {k}
+            </span>
+          ))}
+        </div>
+      )}
+      <label className="mt-4 block">
+        <span className="block text-xs font-medium text-text-secondary">What the contract says, in your words</span>
+        <textarea
+          rows={4}
+          value={conflict.notes}
+          onChange={(e) => update({ notes: e.target.value })}
+          placeholder="e.g. Outside work needs written approval from… Can't compete with the company's services… Restraint for 12 months after leaving…"
+          className={cn(inputClass, 'mt-1 resize-y leading-relaxed')}
+        />
+      </label>
+      <p className="mt-3 text-[11px] text-text-secondary">
+        This is a reading aid, not legal advice — if a clause is unclear, ask HR or a labour lawyer before bidding.
+      </p>
+    </section>
+  )
+}
+
 function ReadinessView({
   readiness,
   update,
+  conflict,
+  updateConflict,
 }: {
   readiness: Record<string, { done: boolean; note: string }>
   update: (id: string, patch: Partial<{ done: boolean; note: string }>) => void
+  conflict: ConflictSettings
+  updateConflict: (p: Partial<ConflictSettings>) => void
 }) {
   const done = READINESS.filter((r) => readiness[r.id]?.done).length
   const groups = [...new Set(READINESS.map((r) => r.group))]
   return (
     <div className="max-w-3xl space-y-8">
+      <ContractCard conflict={conflict} update={updateConflict} />
       <div>
         <p className="text-sm text-text-secondary">
           What a small supplier needs in place before bidding on government work. {done} of {READINESS.length} done.
@@ -650,8 +821,8 @@ const VIEWS = [
 function TendersPage() {
   const { view = '' } = useParams()
   const [params, setParams] = useSearchParams()
-  const { state, mode, updateTracked, updateReadiness } = useTendersState()
-  const [results, setResults] = useState<Tender[]>([])
+  const { state, mode, updateTracked, updateReadiness, updateConflict } = useTendersState()
+  const data = useDataset()
   const open = params.get('tender')
 
   useEffect(() => {
@@ -692,8 +863,8 @@ function TendersPage() {
               <p className="mb-2 text-xs font-semibold uppercase tracking-wider text-primary">Side business</p>
               <h1 className="text-3xl font-bold text-text md:text-4xl">Tenders</h1>
               <p className="mt-2 max-w-2xl text-sm text-text-secondary">
-                Government tech tenders from National Treasury eTenders, your bid pipeline, and what to have in place
-                before you bid.
+                Government tech tenders from National Treasury, checked against your contract, your bid pipeline, and
+                what to have in place before you bid.
               </p>
             </div>
             {mode !== 'loading' && (
@@ -735,17 +906,32 @@ function TendersPage() {
 
       <main className="mx-auto max-w-6xl px-4 py-8 md:px-10">
         {view === '' && (
-          <FindView tracked={state.items} onTrack={updateTracked} onOpen={openTender} onResults={setResults} />
+          <FindView
+            tracked={state.items}
+            conflictKeywords={state.conflict.keywords}
+            onTrack={updateTracked}
+            onOpen={openTender}
+            data={data}
+          />
         )}
         {view === 'pipeline' && <PipelineView items={items} onOpen={openTender} />}
-        {view === 'readiness' && <ReadinessView readiness={state.readiness} update={updateReadiness} />}
+        {view === 'readiness' && (
+          <ReadinessView
+            readiness={state.readiness}
+            update={updateReadiness}
+            conflict={state.conflict}
+            updateConflict={updateConflict}
+          />
+        )}
       </main>
 
       {open && (
         <TenderDrawer
           key={open}
           ocid={open}
-          initial={results.find((t) => t.ocid === open)}
+          initial={data.dataset.tenders.find((t) => t.ocid === open)}
+          source={data.source}
+          conflictKeywords={state.conflict.keywords}
           tracked={state.items[open]}
           onTrack={(fn) => updateTracked(open, fn)}
           onClose={close}

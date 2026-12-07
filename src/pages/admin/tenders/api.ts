@@ -1,4 +1,5 @@
 import { normaliseTender } from './normalise'
+import { normaliseRelease } from './ocds'
 import type { Filters, Tender } from './types'
 
 /** Calls go to our own Access-gated proxy (functions/api/admin/govposts), never to GovPosts directly. */
@@ -121,4 +122,15 @@ export async function searchBuyers(q: string): Promise<BuyerHit[]> {
       return { id, name: String(o.name ?? id), open }
     })
     .filter((b): b is BuyerHit => !!b)
+}
+
+/** One tender from the official feed, for deep links to tenders not in the local copy. */
+export async function getEtendersRelease(ocid: string): Promise<Tender | null> {
+  const res = await fetch(`/api/admin/etenders/release/${encodeURIComponent(ocid)}`, {
+    headers: { Accept: 'application/json' },
+  })
+  if (!res.ok) throw new ApiError(`http_${res.status}`, `Couldn’t load the tender (${res.status})`)
+  const body = (await res.json()) as { releases?: unknown[] } & Record<string, unknown>
+  const release = Array.isArray(body.releases) ? body.releases[0] : body
+  return normaliseRelease(release)
 }
