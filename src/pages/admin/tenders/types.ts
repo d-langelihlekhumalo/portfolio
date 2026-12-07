@@ -4,9 +4,15 @@ export interface TenderDocument {
 }
 
 /** A tender as the UI uses it, normalised from the GovPosts response (see normalise.ts). */
+export type Source = 'etenders' | 'govposts'
+
 export interface Tender {
   ocid: string
+  /** Readable title — the description when the feed's title is only a reference code. */
   title: string
+  /** Bid / reference number when the feed gives one (often the raw title). */
+  reference?: string
+  source?: Source
   description?: string
   buyer?: string
   buyerId?: string
@@ -34,8 +40,20 @@ export interface TrackedTender {
   notes: string
   /** Go / no-go checklist ticks, keyed by BID_CHECKS id. */
   checks: Record<string, boolean>
+  /** Your call on whether it overlaps with your employment contract. */
+  conflict?: ConflictDecision
   addedAt: string
   updatedAt: string
+}
+
+export type ConflictDecision = 'unchecked' | 'clear' | 'possible' | 'ask'
+
+/** From your employment contract — private, never in code. */
+export interface ConflictSettings {
+  /** Words that suggest overlap with your employer's work, e.g. their products or service lines. */
+  keywords: string[]
+  /** What the contract says about outside work, in your words. */
+  notes: string
 }
 
 export interface ReadinessEntry {
@@ -48,6 +66,7 @@ export interface TendersState {
   updatedAt: string
   items: Record<string, TrackedTender>
   readiness: Record<string, ReadinessEntry>
+  conflict: ConflictSettings
 }
 
 export interface Filters {

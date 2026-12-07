@@ -2,10 +2,11 @@ import { useEffect, useState } from 'react'
 import { ExternalLink, FileText, Star } from 'lucide-react'
 import { cn } from '@/utils/cn'
 import { Disclosure, Drawer, SelectField, focusRing, inputClass } from '../salary/ui'
-import { ApiError, DEFAULT_ATTRIBUTION, getTender } from './api'
+import { ApiError, DEFAULT_ATTRIBUTION, getEtendersRelease, getTender } from './api'
 import { BID_CHECKS, STAGES, categoryLabel, provinceLabel } from './data'
 import { daysUntil, formatClosing, readable } from './normalise'
-import type { Stage, Tender, TrackedTender } from './types'
+import { conflictHits, techHits } from './ocds'
+import type { ConflictDecision, Source, Stage, Tender, TrackedTender } from './types'
 
 export function ClosingBadge({ iso, status }: { iso?: string; status?: string }) {
   const d = daysUntil(iso)
@@ -21,6 +22,50 @@ export function ClosingBadge({ iso, status }: { iso?: string; status?: string })
     >
       {d < 0 ? 'Closed' : d === 0 ? 'Closes today' : `${d} day${d === 1 ? '' : 's'} left`}
     </span>
+  )
+}
+
+const DECISIONS: { value: ConflictDecision; label: string }[] = [
+  { value: 'unchecked', label: 'Not checked yet' },
+  { value: 'clear', label: 'Clear — no overlap with my employer' },
+  { value: 'possible', label: 'Possible conflict — don’t bid' },
+  { value: 'ask', label: 'Unsure — ask my employer first' },
+]
+
+function ConflictSection({
+  hits,
+  tech,
+  hasKeywords,
+  decision,
+  onDecide,
+}: {
+  hits: string[]
+  tech: string[]
+  hasKeywords: boolean
+  decision?: ConflictDecision
+  onDecide?: (d: ConflictDecision) => void
+}) {
+  return (
+    <section className={cn('rounded-lg border p-4', hits.length ? 'border-primary/60' : 'border-border')}>
+      <h3 className="text-xs font-semibold uppercase tracking-wider text-text-secondary">Contract check</h3>
+      <p className="mt-2 text-sm text-text">
+        {!hasKeywords
+          ? 'Add words from your employment contract on the Readiness tab to flag overlaps automatically.'
+          : hits.length
+            ? `Mentions ${hits.map((h) => `“${h}”`).join(', ')} from your contract list — check before going further.`
+            : 'None of your contract words appear. Still read the scope before deciding.'}
+      </p>
+      {tech.length > 0 && (
+        <p className="mt-1 text-xs text-text-secondary">Tech signals: {tech.slice(0, 6).join(', ')}</p>
+      )}
+      {onDecide ? (
+        <div className="mt-3">
+          <SelectField label="Your decision" value={decision ?? 'unchecked'} onChange={onDecide} options={DECISIONS} />
+        </div>
+      ) : (
+        <p className="mt-2 text-xs text-text-secondary">Add it to your pipeline to record a decision.</p>
+      )}
+    </section>
   )
 }
 
@@ -44,6 +89,8 @@ function Lines({ title, value }: { title: string; value: unknown }) {
 export function TenderDrawer({
   ocid,
   initial,
+  source,
+  conflictKeywords,
   tracked,
   onTrack,
   onClose,
@@ -51,29 +98,40 @@ export function TenderDrawer({
   ocid: string
   /** What the list already knows — shown immediately while the detail loads. */
   initial?: Tender
+  source: Source
+  conflictKeywords: string[]
   tracked?: TrackedTender
   onTrack: (fn: (t: TrackedTender | undefined) => TrackedTender | null) => void
   onClose: () => void
 }) {
   const [tender, setTender] = useState<Tender | undefined>(initial)
-  const [attribution, setAttribution] = useState(DEFAULT_ATTRIBUTION)
+  const [attribution, setAttribution] = useState(
+    initial?.source === 'govposts' || (!initial && source === 'govposts')
+      ? DEFAULT_ATTRIBUTION
+      : 'National Treasury eTender Publication Portal (OCDS, public domain)',
+  )
   const [error, setError] = useState<string | null>(null)
-  const [loading, setLoading] = useState(true)
+  const [loading, setLoading] = useState(!initial || initial.source === 'govposts')
 
   useEffect(() => {
+    // eTenders releases in the local copy are already complete; only fetch what we don't have.
+    if (initial && initial.source !== 'govposts') return
     let cancelled = false
-    getTender(ocid)
-      .then((r) => {
-        if (cancelled) return
-        if (r.tender) setTender(r.tender)
-        setAttribution(r.attribution)
-      })
+    const load =
+      source === 'govposts' || initial?.source === 'govposts'
+        ? getTender(ocid).then((r) => {
+            if (!cancelled) setAttribution(r.attribution)
+            return r.tender
+          })
+        : getEtendersRelease(ocid)
+    load
+      .then((t) => !cancelled && t && setTender(t))
       .catch((e: ApiError) => !cancelled && setError(e.message))
       .finally(() => !cancelled && setLoading(false))
     return () => {
       cancelled = true
     }
-  }, [ocid])
+  }, [ocid, initial, source])
 
   const snap = tender ?? (tracked ? { ...tracked.snapshot, ocid, documents: [], raw: {} } : undefined)
   const title = snap?.title ?? ocid
@@ -95,6 +153,7 @@ export function TenderDrawer({
         stage,
         notes: t?.notes ?? '',
         checks: t?.checks ?? {},
+        conflict: t?.conflict ?? 'unchecked',
         addedAt: t?.addedAt ?? now,
         updatedAt: now,
       }
@@ -133,11 +192,27 @@ export function TenderDrawer({
             </dd>
           </div>
         )}
+        {tender?.reference && (
+          <div className="col-span-2">
+            <dt className="text-xs text-text-secondary">Bid number</dt>
+            <dd className="break-all font-mono text-xs text-text">{tender.reference}</dd>
+          </div>
+        )}
         <div className="col-span-2">
-          <dt className="text-xs text-text-secondary">Reference</dt>
+          <dt className="text-xs text-text-secondary">OCDS id</dt>
           <dd className="break-all font-mono text-xs text-text">{ocid}</dd>
         </div>
       </dl>
+
+      {tender && (
+        <ConflictSection
+          hits={conflictHits(tender, conflictKeywords)}
+          tech={techHits(tender)}
+          hasKeywords={conflictKeywords.length > 0}
+          decision={tracked?.conflict}
+          onDecide={tracked ? (d) => onTrack((t) => (t ? { ...t, conflict: d } : null)) : undefined}
+        />
+      )}
 
       {/* Tracking first: it's what you do with a tender. */}
       <section className="rounded-lg border border-border p-4">
@@ -223,7 +298,9 @@ export function TenderDrawer({
         {loading && <p className="mt-2 text-sm text-text-secondary">Loading the full tender…</p>}
         {error && <p className="mt-2 text-sm text-text-secondary">{error}</p>}
         {!loading && tender && tender.documents.length === 0 && (
-          <p className="mt-2 text-sm text-text-secondary">No document links in the data — use the official listing.</p>
+          <p className="mt-2 text-sm text-text-secondary">
+            No document links in the data — search the reference on etenders.gov.za.
+          </p>
         )}
         <ul className="mt-2 space-y-1.5">
           {tender?.documents.map((d) => (
@@ -243,6 +320,19 @@ export function TenderDrawer({
             </li>
           ))}
         </ul>
+        {!snap?.sourceUrl && (
+          <a
+            href={`https://ocds-api.etenders.gov.za/api/OCDSReleases/release/${encodeURIComponent(ocid)}`}
+            target="_blank"
+            rel="noreferrer"
+            className={cn(
+              'mt-3 inline-flex items-center gap-1 rounded text-sm font-semibold text-primary hover:opacity-80',
+              focusRing,
+            )}
+          >
+            Official record (National Treasury) <ExternalLink aria-hidden="true" className="h-3.5 w-3.5" />
+          </a>
+        )}
         {snap?.sourceUrl && (
           <a
             href={snap.sourceUrl}
@@ -270,14 +360,18 @@ export function TenderDrawer({
       )}
 
       <p className="text-[11px] text-text-secondary">
-        <a
-          href="https://govposts.co.za"
-          target="_blank"
-          rel="noreferrer"
-          className={cn('rounded hover:text-primary', focusRing)}
-        >
-          {attribution}
-        </a>
+        {attribution.includes('GovPosts') ? (
+          <a
+            href="https://govposts.co.za"
+            target="_blank"
+            rel="noreferrer"
+            className={cn('rounded hover:text-primary', focusRing)}
+          >
+            {attribution}
+          </a>
+        ) : (
+          `Data: ${attribution}`
+        )}
       </p>
     </Drawer>
   )
