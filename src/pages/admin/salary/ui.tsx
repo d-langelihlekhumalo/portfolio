@@ -21,10 +21,14 @@ export const pct = (n: number, digits = 1) => `${(n * 100).toFixed(digits)}%`
 export const focusRing =
   'focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary focus-visible:outline-offset-2'
 
+/** For text, selects and notes. Tabular figures would widen commas and full stops in some fonts. */
 export const inputClass = cn(
-  'w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-text tabular-nums',
+  'w-full rounded-lg border border-border bg-background px-3 py-2 text-sm text-text',
   'placeholder:text-text-secondary focus:outline-2 focus:outline-primary focus:outline-offset-2',
 )
+
+/** For money and other numbers, so digits line up. */
+export const numberInputClass = cn(inputClass, 'tabular-nums')
 
 export function Field({
   label,
@@ -93,7 +97,7 @@ export function NumberField({
               onChange(Number.isFinite(n) ? n : 0)
             }}
             onBlur={() => setText(null)}
-            className={cn(inputClass, prefix && 'pl-7', suffix && 'pr-10')}
+            className={cn(numberInputClass, prefix && 'pl-7', suffix && 'pr-10')}
           />
           {suffix && (
             <span className="pointer-events-none absolute inset-y-0 right-3 flex items-center text-sm text-text-secondary">

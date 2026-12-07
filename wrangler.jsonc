@@ -12,4 +12,7 @@
   // then uncomment below (add a comma after the line above) and paste the id.
   // (The older binding name ROADMAP_KV is still accepted.)
   // "kv_namespaces": [{ "binding": "ADMIN_KV", "id": "<namespace-id>" }]
+
+  // /admin/tenders needs GOVPOSTS_API_KEY — set it as an encrypted secret in the
+  // Pages dashboard (Settings → Variables and Secrets), never in this file.
 }

@@ -14,6 +14,8 @@ const ProjectCaseStudyPage = lazy(() => import('@/pages/ProjectCaseStudyPage'))
 const AdminApp = lazy(() => import('@/pages/admin/AdminApp'))
 // /admin home — a glance at every private section.
 const AdminDashboard = lazy(() => import('@/pages/admin/AdminDashboard'))
+// Private tenders search + bid pipeline (side business). GovPosts key stays server-side.
+const TendersPage = lazy(() => import('@/pages/admin/tenders/TendersPage'))
 // Private learning roadmap — also under /admin, so the same Access gate covers it.
 const RoadmapPage = lazy(() => import('@/pages/admin/roadmap/RoadmapPage'))
 // Private salary & tax calculators — same /admin gate; figures never in the repo.
@@ -77,6 +79,17 @@ function AppRouter({ isDark, onToggleDarkMode }: AppRouterProps) {
           element={
             <Suspense fallback={<RouteFallback />}>
               <RoadmapPage />
+            </Suspense>
+          }
+        />
+      ))}
+      {['/admin/tenders', '/admin/tenders/:view'].map((path) => (
+        <Route
+          key={path}
+          path={path}
+          element={
+            <Suspense fallback={<RouteFallback />}>
+              <TendersPage />
             </Suspense>
           }
         />
