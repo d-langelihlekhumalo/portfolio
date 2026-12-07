@@ -7,6 +7,7 @@ const LINKS = [
   { to: '/admin/blog', label: 'Blog' },
   { to: '/admin/roadmap', label: 'Learning roadmap' },
   { to: '/admin/salary', label: 'Salary & tax' },
+  { to: '/admin/tenders', label: 'Tenders' },
 ]
 
 /** Shared nav for every page under /admin (all behind the same Access gate). */

@@ -11,6 +11,7 @@ import {
   FileText,
   HardDrive,
   Map as MapIcon,
+  Landmark,
   Palmtree,
 } from 'lucide-react'
 import { cn } from '@/utils/cn'
@@ -23,6 +24,10 @@ import type { ArtifactLink, RoadmapItem } from './roadmap/types'
 import { useSalaryProfile } from './salary/useSalaryProfile'
 import { payslip, projectYear } from './salary/employer'
 import { TAX_YEARS } from './salary/taxTables'
+import { useTendersState } from './tenders/useTendersState'
+import { listCategories } from './tenders/api'
+import { ACTIVE_STAGES, STAGES } from './tenders/data'
+import { daysUntil } from './tenders/normalise'
 
 const focusRing = 'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary'
 const HIDE_KEY = 'admin-hide-figures'
@@ -61,6 +66,26 @@ function useDrafts() {
     }
   }, [])
   return { drafts, error }
+}
+
+/** Open Software & IT tenders right now — one cheap call to the categories endpoint. */
+function useOpenTechCount() {
+  const [count, setCount] = useState<number | null>(null)
+  const [state, setState] = useState<'loading' | 'ok' | 'no-key' | 'error'>('loading')
+  useEffect(() => {
+    let cancelled = false
+    listCategories()
+      .then((cats) => {
+        if (cancelled) return
+        setCount(cats.find((c) => c.slug === 'software-it')?.open ?? null)
+        setState('ok')
+      })
+      .catch((e: { code?: string }) => !cancelled && setState(e.code === 'not_configured' ? 'no-key' : 'error'))
+    return () => {
+      cancelled = true
+    }
+  }, [])
+  return { count, state }
 }
 
 function SyncPill({ mode }: { mode: 'loading' | 'cloud' | 'local' }) {
@@ -233,6 +258,15 @@ function AdminDashboard() {
 
   const draftCount = drafts?.length ?? null
 
+  // ── Tenders
+  const tenders = useTendersState()
+  const techOpen = useOpenTechCount()
+  const pipeline = Object.values(tenders.state.items).filter((t) => ACTIVE_STAGES.includes(t.stage))
+  const closingSoon = [...pipeline]
+    .filter((t) => (daysUntil(t.snapshot.closingAt) ?? -1) >= 0)
+    .sort((a, b) => (daysUntil(a.snapshot.closingAt) ?? 0) - (daysUntil(b.snapshot.closingAt) ?? 0))
+    .slice(0, 3)
+
   return (
     <div className="min-h-screen bg-background text-text">
       <header className="border-b border-border bg-surface/40">
@@ -373,6 +407,63 @@ function AdminDashboard() {
         </SectionCard>
 
         <SectionCard
+          icon={<Landmark aria-hidden="true" className="h-4 w-4" />}
+          title="Tenders"
+          to="/admin/tenders"
+          cta="Find tech tenders"
+          meta={<SyncPill mode={tenders.mode} />}
+          links={[
+            { to: '/admin/tenders/pipeline', label: 'Pipeline' },
+            { to: '/admin/tenders/readiness', label: 'Readiness' },
+          ]}
+        >
+          <dl className="grid grid-cols-2 gap-x-6 text-sm">
+            <div>
+              <dt className="text-xs text-text-secondary">Open Software &amp; IT tenders</dt>
+              <dd className="mt-0.5 text-lg font-bold tabular-nums text-text">
+                {techOpen.state === 'ok' ? (techOpen.count ?? '–') : techOpen.state === 'loading' ? '…' : '–'}
+              </dd>
+              {techOpen.state === 'no-key' && <dd className="text-xs text-text-secondary">Add your GovPosts key</dd>}
+              {techOpen.state === 'error' && <dd className="text-xs text-text-secondary">Couldn’t load</dd>}
+            </div>
+            <div>
+              <dt className="text-xs text-text-secondary">In your pipeline</dt>
+              <dd className="mt-0.5 text-lg font-bold tabular-nums text-text">{pipeline.length}</dd>
+              {pipeline.length > 0 && (
+                <dd className="text-xs text-text-secondary">
+                  {ACTIVE_STAGES.map((st) => [st, pipeline.filter((t) => t.stage === st).length] as const)
+                    .filter(([, n]) => n > 0)
+                    .map(([st, n]) => `${n} ${STAGES.find((x) => x.value === st)?.label.toLowerCase()}`)
+                    .join(' · ')}
+                </dd>
+              )}
+            </div>
+          </dl>
+          {closingSoon.length > 0 && (
+            <>
+              <p className="mt-5 text-xs font-medium text-text-secondary">Closing next</p>
+              <ul className="mt-2 divide-y divide-border">
+                {closingSoon.map((t) => (
+                  <li key={t.ocid}>
+                    <Link
+                      to={`/admin/tenders/pipeline?tender=${encodeURIComponent(t.ocid)}`}
+                      className={cn('group flex items-center justify-between gap-4 rounded py-2', focusRing)}
+                    >
+                      <span className="min-w-0 truncate text-sm text-text group-hover:text-primary">
+                        {t.snapshot.title}
+                      </span>
+                      <span className="shrink-0 text-xs tabular-nums text-text-secondary">
+                        {daysUntil(t.snapshot.closingAt)}d
+                      </span>
+                    </Link>
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
+        </SectionCard>
+
+        <SectionCard
           icon={<Calculator aria-hidden="true" className="h-4 w-4" />}
           title="Salary & tax"
           to="/admin/salary/employer"
@@ -436,7 +527,7 @@ function AdminDashboard() {
         </SectionCard>
 
         <section
-          className="flex min-w-0 flex-col rounded-xl border border-border bg-surface/40"
+          className="flex min-w-0 flex-col rounded-xl border border-border bg-surface/40 lg:col-span-2"
           aria-labelledby="card-study"
         >
           <header className="flex items-center justify-between gap-3 border-b border-border px-5 py-3.5">

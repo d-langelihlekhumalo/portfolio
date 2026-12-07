@@ -114,7 +114,7 @@ function MedicalPlanFields({ p, set }: { p: EmployerProfile; set: (patch: Partia
       <label className="block">
         <span className="block text-xs font-medium text-text-secondary">Plan</span>
         <input
-          className={cn(inputClass, 'mt-1 normal-nums')}
+          className={cn(inputClass, 'mt-1')}
           value={m.planName}
           placeholder="e.g. your scheme and plan"
           onChange={(e) => med({ planName: e.target.value })}

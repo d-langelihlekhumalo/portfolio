@@ -62,7 +62,7 @@ function NoteEditor({ note, onChange, ask }: { note: BenefitNote; onChange: (n: 
           value={note.terms}
           onChange={(e) => onChange({ ...note, terms: e.target.value })}
           placeholder="Paste or summarise the rules from the benefit booklet: who's covered, how much, waiting periods, how to claim…"
-          className={cn(inputClass, 'resize-y normal-nums leading-relaxed')}
+          className={cn(inputClass, 'resize-y leading-relaxed')}
         />
       </div>
       <div>
@@ -77,7 +77,7 @@ function NoteEditor({ note, onChange, ask }: { note: BenefitNote; onChange: (n: 
           onBlur={commitLink}
           placeholder="https://"
           aria-invalid={!!linkError}
-          className={cn(inputClass, 'mt-1 normal-nums')}
+          className={cn(inputClass, 'mt-1')}
         />
         {linkError && <p className="mt-1 text-[11px] text-primary">{linkError}</p>}
         {note.link && !linkError && (
